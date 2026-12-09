@@ -46,7 +46,10 @@ SUITE = "GPQA-Diamond"
 #      Metrics are gpqa_<domain>: <family>_<column>, as the contract says.
 #   2  a model's refusal is excluded from the score and counted, not treated
 #      as a broken run - otherwise Claude can never have a GPQA score.
-SUITE_VERSION = "2"
+#   3  the letter comes from the final "Answer: X" line (markdown stripped,
+#      case-sensitive), falling back once to the last bare capital; the
+#      transcript records which path was taken.
+SUITE_VERSION = "3"
 SUITE_NAME = 'JR GPQA Diamond'             # JR shows the suite by its own words (BENCHMARK-CONTRACT.md)
 FAMILY = "gpqa"
 SUITE_DESCRIPTION = 'Graduate-level science questions written to defeat search: biology, chemistry, physics. Multiple choice, scored on the letter.'
@@ -130,13 +133,37 @@ def build(row):
     return [{"role": "user", "content": prompt}], correct
 
 
+ANSWER_LINE = re.compile(r"^(?:(?i:final)\s+)?(?i:answer)\s*:\s*\(?([ABCD])\)?\b")
+
+
+def _plain(line):
+    """A line with markdown emphasis, code, headings, quotes and list markers removed."""
+    line = re.sub(r"[*_`~]", "", line)
+    return re.sub(r"^\s*(?:>+\s*|#+\s*|(?:[-+]|\d+[.)])\s+)", "", line).strip()
+
+
+def _pick(text):
+    """(letter, path) for the final 'Answer: X' line, else the last bare A-D.
+
+    The letter is case-sensitive, so English words do not count as choices.
+    The path is 'answer-line', 'bare-letter', or None when nothing was found.
+    """
+    answer = None
+    for line in (text or "").splitlines():
+        hits = ANSWER_LINE.findall(_plain(line))
+        if hits:
+            answer = hits[-1]
+    if answer:
+        return answer, "answer-line"
+    bare = re.findall(r"\b([ABCD])\b", text or "")
+    if bare:
+        return bare[-1], "bare-letter"
+    return None, None
+
+
 def picked(text):
     """The letter the model settled on: 'Answer: C', else the last bare A-D."""
-    m = re.findall(r"answer\s*[:\-]?\s*\(?([ABCD])\b", text, re.I)
-    if m:
-        return m[-1].upper()
-    m = re.findall(r"\b([ABCD])\b", text)
-    return m[-1].upper() if m else None
+    return _pick(text)[0]
 
 
 def main():
@@ -198,13 +225,14 @@ def main():
                 errors.append(f"{q['Record ID']}: {msg.get('finish_reason')} - did not run")
                 print(f"  ! [{n}/{len(qs)}] {q['Record ID']}: {msg.get('finish_reason')}")
                 continue
-            got = picked(msg.get("content") or "")
+            got, answer_path = _pick(msg.get("content") or "")
             ok = got == correct
             # ⛔ LETTERS ONLY in the transcript too - the gate this repo
             # accepted keeps GPQA questions out of reach, and a transcript is
             # a file like any other.
             transcripts.append({"case": q["Record ID"], "domain": col,
-                                "ok": ok, "chose": got, "correct": correct})
+                                "ok": ok, "chose": got, "correct": correct,
+                                "answer_path": answer_path})
             tally.setdefault(col, []).append(ok)
             if not ok:
                 # ⛔ LETTERS ONLY - never the question or the answer text.
